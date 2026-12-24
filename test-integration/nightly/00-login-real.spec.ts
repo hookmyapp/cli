@@ -172,6 +172,10 @@ describe('hookmyapp login (nightly only — real WorkOS UI puppeting)', () => {
         await dump('06-final');
       } catch (err) {
         await dump('error').catch(() => {});
+        // Name the page we got stuck on: the dumps themselves are not uploaded.
+        const seen = await page.locator('h1, h2, button, [role="alert"]').allInnerTexts().catch(() => []);
+        // eslint-disable-next-line no-console
+        console.error('[00-login] stuck on page with:', JSON.stringify(seen));
         // eslint-disable-next-line no-console
         console.error('[00-login] browser flow error:', err);
         throw err;
