@@ -123,7 +123,7 @@ describe('hookmyapp login (nightly only — real WorkOS UI puppeting)', () => {
         // After password submit, WorkOS device-auth may show:
         //   1. Organization picker (h1 "Select an organization to continue")
         //   2. Device activation confirm page (h1 "Device activation", buttons
-        //      name="action" value="confirm"|"deny")
+        //      "Confirm" | "Deny")
         //   3. Final "Activation successful" / "Activation denied"
         // We click through deterministically using H1/title, not URL (the flow
         // stays on the same /device/* URL across React re-renders).
@@ -146,11 +146,10 @@ describe('hookmyapp login (nightly only — real WorkOS UI puppeting)', () => {
           await orgPickerHeading.waitFor({ state: 'detached', timeout: 15_000 });
         }
 
-        // Step B: device activation confirm page. WorkOS AuthKit uses
-        //   <button name="action" type="submit" value="confirm"> Confirm </button>
-        //   <button name="action" type="submit" value="deny">   Deny    </button>
-        // We MUST click confirm (not deny).
-        const confirmBtn = page.locator('button[name="action"][value="confirm"]');
+        // Step B: device activation confirm page, buttons "Deny" and "Confirm".
+        // Match the visible name: WorkOS dropped the name/value attributes on
+        // Oct 22 (AIT-821). The browser context forces English.
+        const confirmBtn = page.getByRole('button', { name: 'Confirm', exact: true });
         await confirmBtn.waitFor({ timeout: 15_000 });
         await dump('05-device-confirm');
         await confirmBtn.click({ timeout: 10_000 });
@@ -172,6 +171,10 @@ describe('hookmyapp login (nightly only — real WorkOS UI puppeting)', () => {
         await dump('06-final');
       } catch (err) {
         await dump('error').catch(() => {});
+        // Name the page we got stuck on: the dumps themselves are not uploaded.
+        const seen = await page.locator('h1, h2, button, [role="alert"]').allInnerTexts().catch(() => []);
+        // eslint-disable-next-line no-console
+        console.error('[00-login] stuck on page with:', JSON.stringify(seen));
         // eslint-disable-next-line no-console
         console.error('[00-login] browser flow error:', err);
         throw err;
