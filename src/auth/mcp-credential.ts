@@ -190,7 +190,8 @@ async function mint(): Promise<StoredMcpCredential> {
   // than the shape the server sends.
   const created = (await apiClient('/agent/credentials', {
     method: 'POST',
-    body: JSON.stringify({ name }),
+    // AIT-831: a person's own agents reach every organization of theirs, like the person does.
+    body: JSON.stringify({ name, allOrganizations: true }),
   })) as { token?: unknown; publicId?: unknown };
   // Types, not truthiness: `{token: {}}` would satisfy a truthy check and then
   // be stringified into a Bearer header, alongside a publicId logout could

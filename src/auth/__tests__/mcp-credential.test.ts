@@ -65,6 +65,9 @@ describe('the token handed to MCP clients', () => {
     expect(token).toBe('hmok_new');
     expect(vi.mocked(apiClient).mock.calls.at(-1)?.[0]).toBe('/agent/credentials');
     expect(vi.mocked(apiClient).mock.calls.at(-1)?.[1]).toMatchObject({ method: 'POST' });
+    // AIT-831: a person's own agents reach every organization of theirs.
+    const { body } = vi.mocked(apiClient).mock.calls.at(-1)?.[1] as { body: string };
+    expect(JSON.parse(body)).toMatchObject({ allOrganizations: true });
   });
 
   test('stores the minted key in its own file, not on the session record', async () => {

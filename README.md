@@ -50,8 +50,15 @@ before `expiresAt`; any unexpired code sent to the same email can complete that
 login. On failure, keep the registration ID and stop; do not request another
 code unless the existing codes have expired or locked and the human approves.
 
-This stores an organization-scoped credential (`ac_…`). Pass `--scope <name>`
-(repeatable) to request a narrower set than the default full access.
+Commands run in one organization after this sign-in. Pass `--org` with its name
+or `org_` id on the first step to pick it, or your oldest one is used. Pass
+`--scope <name>` (repeatable) to request a narrower set than the default full
+access.
+
+**Several organizations.** Agents connected through MCP reach every organization
+you belong to with one sign-in, browser or email: they name the organization on
+each call, and ask you before their first change in it. A key created on the
+dashboard stays in its own organization.
 
 Manage those credentials:
 

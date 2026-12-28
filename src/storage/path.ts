@@ -49,6 +49,11 @@ export function getMcpCredentialFile(): string {
   return join(getConfigDir(), 'mcp-credential.json');
 }
 
+/** The organization picked in step 1 of a two-step `login --email`, until step 2 uses it. */
+export function getPendingLoginFile(): string {
+  return join(getConfigDir(), 'pending-login.json');
+}
+
 /**
  * writeFileSync wrapper that catches EPERM/EACCES/EROFS and re-throws as
  * ConfigWriteForbiddenError so callers get the actionable user message.
