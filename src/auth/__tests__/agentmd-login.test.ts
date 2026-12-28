@@ -105,9 +105,10 @@ test('json split step 2: --registration-id + --otp completes without a new claim
 });
 
 test('the organization picked in step 1 is used by step 2 without --org, and only for that login (AIT-831)', async () => {
+  let registrationId = '2222';
   const fetchMock = vi.fn().mockImplementation(async (url: string) => {
     if (url.endsWith('oauth-protected-resource')) return okJson({ scopes_supported: ['workspace.read'] });
-    if (url.endsWith('/agent/auth/claim')) return okJson({ registrationId: '2222', expiresAt: 'later' }, 202);
+    if (url.endsWith('/agent/auth/claim')) return okJson({ registrationId, expiresAt: 'later' }, 202);
     if (url.endsWith('/claim/complete')) {
       return okJson({ accessToken: 'hmok_y', scopes: ['workspace.read'], credentialPublicId: 'ac_pub2' });
     }
@@ -123,15 +124,19 @@ test('the organization picked in step 1 is used by step 2 without --org, and onl
 
   await runAgentClaimLogin({ email: 'a@b.com', organization: 'Luba', json: true });
   expect(JSON.parse(outSpy.mock.calls.flat().join('')).next).toContain("--org 'Luba'");
-  await runAgentClaimLogin({ email: 'a@b.com', registrationId: '3333', otp: '654321', json: true });
+  // A second account signing in on the same machine meanwhile.
+  registrationId = '3333';
+  await runAgentClaimLogin({ email: 'c@d.com', organization: 'Acme', json: true });
+  await runAgentClaimLogin({ email: 'c@d.com', registrationId: '3333', otp: '654321', json: true });
   // Another login's step 2 must not have taken or cleared Luba's.
   await runAgentClaimLogin({ email: 'a@b.com', registrationId: '2222', otp: '654321', json: true });
 
   // A restart gets the same id from the server; its own (missing) choice wins over the old one.
+  registrationId = '2222';
   await runAgentClaimLogin({ email: 'a@b.com', json: true });
   await runAgentClaimLogin({ email: 'a@b.com', registrationId: '2222', otp: '654321', json: true });
 
-  expect(completed()).toEqual([undefined, 'Luba', undefined]);
+  expect(completed()).toEqual(['Acme', 'Luba', undefined]);
   outSpy.mockRestore();
 });
 

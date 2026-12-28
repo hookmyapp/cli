@@ -632,7 +632,9 @@ export async function runAgentClaimLogin(opts: {
       await completeClaim({
         registrationId: opts.registrationId,
         otp,
-        organization: opts.organization ?? pendingOrganization(opts.registrationId),
+        organization:
+          opts.organization ??
+          pendingLogins().find((p) => p.registrationId === opts.registrationId)?.organization,
       }),
       opts.email,
       opts.json,
@@ -667,7 +669,11 @@ export async function runAgentClaimLogin(opts: {
     const { organization } = opts;
     safeWriteFileSync(
       getPendingLoginFile(),
-      JSON.stringify({ registrationId: claim.registrationId, organization }),
+      // The newest few are plenty: a code lives 10 minutes.
+      JSON.stringify([
+        { registrationId: claim.registrationId, organization },
+        ...pendingLogins().filter((p) => p.registrationId !== claim.registrationId),
+      ].slice(0, 20)),
     );
     process.stdout.write(
       JSON.stringify({
@@ -696,19 +702,17 @@ export async function runAgentClaimLogin(opts: {
 }
 
 /**
- * The organization step 1 of this same login was asked for, if any. Never
- * deleted: a registration id works once, and the next step 1 overwrites it.
+ * The organization each recent step 1 was asked for, newest first, one entry per
+ * registration so logins for two accounts never take each other's.
  */
-function pendingOrganization(registrationId: string): string | undefined {
+function pendingLogins(): { registrationId?: string; organization?: string }[] {
   try {
     const pending = JSON.parse(readFileSync(getPendingLoginFile(), 'utf-8'));
-    if (pending?.registrationId === registrationId && typeof pending.organization === 'string') {
-      return pending.organization;
-    }
+    return Array.isArray(pending) ? pending.filter((p) => p && typeof p === 'object') : [];
   } catch {
     // No pending login, or an unreadable file: the server's default applies.
+    return [];
   }
-  return undefined;
 }
 
 async function promptOtp(): Promise<string> {

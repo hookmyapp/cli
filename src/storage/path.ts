@@ -49,7 +49,7 @@ export function getMcpCredentialFile(): string {
   return join(getConfigDir(), 'mcp-credential.json');
 }
 
-/** The organization picked in step 1 of a two-step `login --email`, until step 2 uses it. */
+/** The organizations picked in step 1 of two-step `login --email` calls, for their step 2. */
 export function getPendingLoginFile(): string {
   return join(getConfigDir(), 'pending-login.json');
 }
