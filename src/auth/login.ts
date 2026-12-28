@@ -46,12 +46,16 @@ interface Workspace {
   name: string;
   role?: string;
   slug?: string;
+  organizationPublicId?: string;
+  organizationName?: string;
 }
 
 
 export interface WizardOpts {
   /** Skip sandbox session picker; use this phone (creates it if missing). */
   phone?: string;
+  /** AIT-831: offer only this organization's workspaces (org_ id or name). */
+  organization?: string;
   /** Non-interactive action selector (integration-test hook). */
   next?: 'sandbox' | 'channels' | 'exit';
   /** Emit a final JSON completion payload instead of human-friendly logs. */
@@ -111,6 +115,7 @@ async function pollForTokens(opts: {
         accessToken: data.access_token,
         refreshToken: data.refresh_token,
         expiresAt: Math.floor(Date.now() / 1000) + 900,
+        allOrganizations: true,
       });
       // alias machineId → workosSub once per (machine, user) and
       // emit cli_logged_in. Fail-open: a posthog hiccup must never block the
@@ -168,6 +173,28 @@ async function pollForTokens(opts: {
   throw new AuthError(`Login timed out. Try again: ${cliCommandPrefix()} login`);
 }
 
+/** The workspaces of one organization, named by org_ id or name. */
+function inOrganization(workspaces: Workspace[], wanted: string): Workspace[] {
+  const name = wanted.trim().toLowerCase();
+  const found = workspaces.filter(
+    (w) => w.organizationPublicId === wanted || w.organizationName?.trim().toLowerCase() === name,
+  );
+  const ids = [...new Set(found.map((w) => w.organizationPublicId))];
+  if (ids.length === 0) {
+    const yours = [...new Set(workspaces.map((w) => w.organizationName).filter(Boolean))];
+    throw new ValidationError(
+      `Signed in, but you have no workspace in an organization "${wanted}". Yours: ${yours.join(', ')}. ` +
+        `Pick one with: ${cliCommandPrefix()} workspace use <name>`,
+    );
+  }
+  if (ids.length > 1) {
+    throw new ValidationError(
+      `Signed in, but several of your organizations are named "${wanted}". Pass --org with an id: ${ids.join(', ')}`,
+    );
+  }
+  return found;
+}
+
 /**
  * Post-login wizard. Directly dispatched (never via subprocess) after
  * pollForTokens succeeds.
@@ -186,7 +213,8 @@ export async function runWizard(opts: WizardOpts = {}): Promise<void> {
   const { select } = await import('@inquirer/prompts');
 
   // Step 1 — workspace resolution.
-  const workspaces = (await apiClient('/workspaces')) as Workspace[];
+  let workspaces = (await apiClient('/workspaces')) as Workspace[];
+  if (opts.organization) workspaces = inOrganization(workspaces, opts.organization);
 
   if (workspaces.length === 0) {
     console.log(
@@ -505,6 +533,7 @@ export async function runBootstrapCodeExchange(
     accessToken: data.accessToken,
     refreshToken: data.refreshToken,
     expiresAt: data.expiresAt,
+    allOrganizations: true,
   });
 
   // Pin the session to the backend the code was exchanged against. The
@@ -633,19 +662,19 @@ export async function runAgentClaimLogin(opts: {
   if (!interactive) {
     // AIT-831: step 2 often comes back without --org, and used to land in the
     // account's oldest org. Say it in `next` and remember it here as well.
+    // Written without one too: the server hands a restarted login the same id
+    // while its code is live, and the last step 1 is the one that counts.
     const { organization } = opts;
-    if (organization) {
-      safeWriteFileSync(
-        getPendingLoginFile(),
-        JSON.stringify({ registrationId: claim.registrationId, organization }),
-      );
-    }
+    safeWriteFileSync(
+      getPendingLoginFile(),
+      JSON.stringify({ registrationId: claim.registrationId, organization }),
+    );
     process.stdout.write(
       JSON.stringify({
         ok: true,
         registrationId: claim.registrationId,
         expiresAt: claim.expiresAt,
-        next: `login --email <e> --registration-id <id> --otp <code>${organization ? ` --org ${JSON.stringify(organization)}` : ''}`,
+        next: `login --email <e> --registration-id <id> --otp <code>${organization ? ` --org '${organization.replaceAll("'", `'\\''`)}'` : ''}`,
       }) + '\n',
     );
     return;
@@ -668,7 +697,7 @@ export async function runAgentClaimLogin(opts: {
 
 /**
  * The organization step 1 of this same login was asked for, if any. Never
- * deleted: a registration id works once, and the next --org overwrites it.
+ * deleted: a registration id works once, and the next step 1 overwrites it.
  */
 function pendingOrganization(registrationId: string): string | undefined {
   try {
@@ -888,10 +917,15 @@ export function loginCommand(program: Command): void {
         // up front instead of silently falling through to the browser flow.
         if (
           !opts.email &&
-          (opts.otp || opts.registrationId || (opts.scope?.length ?? 0) > 0 || opts.org)
+          (opts.otp || opts.registrationId || (opts.scope?.length ?? 0) > 0)
         ) {
           throw new ValidationError(
-            '--otp, --registration-id, --scope, and --org require --email.',
+            '--otp, --registration-id, and --scope require --email.',
+          );
+        }
+        if (opts.org && opts.code) {
+          throw new ValidationError(
+            '--org cannot be combined with --code: the code already belongs to a workspace.',
           );
         }
         // Shape-check locally: a typo'd org id should not cost an OTP round-trip.
@@ -942,7 +976,7 @@ export function loginCommand(program: Command): void {
         // run the wizard directly against whatever credentials the seed
         // helper stashed in $HOME/.hookmyapp/credentials.json.
         if (opts.wizard) {
-          await runWizard({ phone: opts.phone, next: nextAction, json });
+          await runWizard({ phone: opts.phone, organization: opts.org, next: nextAction, json });
           return;
         }
 
@@ -1023,7 +1057,7 @@ export function loginCommand(program: Command): void {
         });
 
         // Auto-chain into the wizard.
-        await runWizard({ phone: opts.phone, next: nextAction, json });
+        await runWizard({ phone: opts.phone, organization: opts.org, next: nextAction, json });
       },
     );
 
@@ -1037,6 +1071,7 @@ EXAMPLES:
   $ hookmyapp login --email you@example.com --registration-id <id> --otp 123456 --json  # step 2
   $ hookmyapp login --email you@example.com --org "Acme Corp"     # pick the organization
   $ hookmyapp login --code hma_boot_xxx                    # zero-browser AI paste
+  $ hookmyapp login --org "Acme Corp"                      # browser, in this organization
   $ hookmyapp login --workspace acme-corp                  # preselect workspace
   $ hookmyapp login --next sandbox --phone +15551234567    # scripts / CI
 

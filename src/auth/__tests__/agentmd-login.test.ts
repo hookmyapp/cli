@@ -122,12 +122,16 @@ test('the organization picked in step 1 is used by step 2 without --org, and onl
       .map((c) => JSON.parse(c[1].body).organizationName);
 
   await runAgentClaimLogin({ email: 'a@b.com', organization: 'Luba', json: true });
-  expect(JSON.parse(outSpy.mock.calls.flat().join('')).next).toContain('--org "Luba"');
+  expect(JSON.parse(outSpy.mock.calls.flat().join('')).next).toContain("--org 'Luba'");
   await runAgentClaimLogin({ email: 'a@b.com', registrationId: '3333', otp: '654321', json: true });
   // Another login's step 2 must not have taken or cleared Luba's.
   await runAgentClaimLogin({ email: 'a@b.com', registrationId: '2222', otp: '654321', json: true });
 
-  expect(completed()).toEqual([undefined, 'Luba']);
+  // A restart gets the same id from the server; its own (missing) choice wins over the old one.
+  await runAgentClaimLogin({ email: 'a@b.com', json: true });
+  await runAgentClaimLogin({ email: 'a@b.com', registrationId: '2222', otp: '654321', json: true });
+
+  expect(completed()).toEqual([undefined, 'Luba', undefined]);
   outSpy.mockRestore();
 });
 

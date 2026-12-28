@@ -84,6 +84,29 @@ beforeEach(async () => {
   loginCommand = (mod as any).loginCommand;
 });
 
+describe('login --org in the browser (AIT-831)', () => {
+  const row = (id: string, org: string, orgName: string) => ({
+    id, name: id, role: 'admin', organizationPublicId: org, organizationName: orgName,
+  });
+  const rows = [row('ws_bot', 'org_BBBBBBBB', 'Botfather'), row('ws_luba', 'org_AAAAAAAA', 'Luba')];
+
+  it.each(['luba', 'org_AAAAAAAA'])('lands in %s even when another workspace was active', async (organization) => {
+    workspaceConfigState = { activeWorkspaceId: 'ws_bot' };
+    apiClientMock.mockResolvedValueOnce(rows);
+    await runWizard({ organization, next: 'exit' });
+    expect(workspaceConfigState.activeWorkspaceId).toBe('ws_luba');
+    expect(selectMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unknown or shared name instead of choosing one', async () => {
+    apiClientMock.mockResolvedValueOnce(rows);
+    await expect(runWizard({ organization: 'Nope' })).rejects.toMatchObject({ exitCode: 2 });
+    apiClientMock.mockResolvedValueOnce([...rows, row('ws_twin', 'org_CCCCCCCC', 'Luba')]);
+    await expect(runWizard({ organization: 'Luba' })).rejects.toThrow('org_CCCCCCCC');
+    expect(writeWorkspaceConfigMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('post-login wizard', () => {
   it('single workspace, no --next → auto-selects workspace and exits without Next steps block', async () => {
     apiClientMock.mockResolvedValueOnce([

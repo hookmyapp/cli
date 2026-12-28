@@ -7,7 +7,7 @@ All notable changes to `@gethookmyapp/cli` are documented here.
 ### Added
 
 - One sign-in reaches every organization you belong to through MCP. `hookmyapp login`, in the browser or with `--email`, now sets up your agents to name the organization on each call, and to ask you before their first change in it. Sign in once more to get it. CLI commands still run in one organization, and keys created on the dashboard stay in their own (AIT-831).
-- `hookmyapp login --email` accepts an organization name in `--org`, not only its `org_` id (AIT-831).
+- `hookmyapp login --org <organization>` works for the browser sign-in too, and `--org` accepts an organization name, not only its `org_` id (AIT-831).
 
 ### Fixed
 

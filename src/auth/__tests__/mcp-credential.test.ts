@@ -65,9 +65,17 @@ describe('the token handed to MCP clients', () => {
     expect(token).toBe('hmok_new');
     expect(vi.mocked(apiClient).mock.calls.at(-1)?.[0]).toBe('/agent/credentials');
     expect(vi.mocked(apiClient).mock.calls.at(-1)?.[1]).toMatchObject({ method: 'POST' });
-    // AIT-831: a person's own agents reach every organization of theirs.
+  });
+
+  test.each([
+    [workosSession, undefined],
+    [{ ...workosSession, allOrganizations: true as const }, true],
+  ])('only a login made since AIT-831 mints a key for every organization', async (session, reach) => {
+    vi.mocked(readCredentials).mockResolvedValue(session);
+    vi.mocked(apiClient).mockResolvedValueOnce([]).mockResolvedValueOnce(mintResponse);
+    await getMcpAccessToken();
     const { body } = vi.mocked(apiClient).mock.calls.at(-1)?.[1] as { body: string };
-    expect(JSON.parse(body)).toMatchObject({ allOrganizations: true });
+    expect(JSON.parse(body).allOrganizations).toBe(reach);
   });
 
   test('stores the minted key in its own file, not on the session record', async () => {
