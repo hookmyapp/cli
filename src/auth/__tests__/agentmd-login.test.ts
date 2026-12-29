@@ -104,6 +104,42 @@ test('json split step 2: --registration-id + --otp completes without a new claim
   expect(readCreds().accessToken).toBe('hmok_live_y');
 });
 
+test('the organization picked in step 1 is used by step 2 without --org, and only for that login (AIT-831)', async () => {
+  let registrationId = '2222';
+  const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+    if (url.endsWith('oauth-protected-resource')) return okJson({ scopes_supported: ['workspace.read'] });
+    if (url.endsWith('/agent/auth/claim')) return okJson({ registrationId, expiresAt: 'later' }, 202);
+    if (url.endsWith('/claim/complete')) {
+      return okJson({ accessToken: 'hmok_y', scopes: ['workspace.read'], credentialPublicId: 'ac_pub2' });
+    }
+    return okJson([]);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  const outSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+  const { runAgentClaimLogin } = await import('../login.js');
+  const completed = () =>
+    fetchMock.mock.calls
+      .filter((c) => String(c[0]).endsWith('/claim/complete'))
+      .map((c) => JSON.parse(c[1].body).organizationName);
+
+  await runAgentClaimLogin({ email: 'a@b.com', organization: 'Luba', json: true });
+  expect(JSON.parse(outSpy.mock.calls.flat().join('')).next).toContain("--org 'Luba'");
+  // A second account signing in on the same machine meanwhile.
+  registrationId = '3333';
+  await runAgentClaimLogin({ email: 'c@d.com', organization: 'Acme', json: true });
+  await runAgentClaimLogin({ email: 'c@d.com', registrationId: '3333', otp: '654321', json: true });
+  // Another login's step 2 must not have taken or cleared Luba's.
+  await runAgentClaimLogin({ email: 'a@b.com', registrationId: '2222', otp: '654321', json: true });
+
+  // A restart gets the same id from the server; its own (missing) choice wins over the old one.
+  registrationId = '2222';
+  await runAgentClaimLogin({ email: 'a@b.com', json: true });
+  await runAgentClaimLogin({ email: 'a@b.com', registrationId: '2222', otp: '654321', json: true });
+
+  expect(completed()).toEqual(['Acme', 'Luba', undefined]);
+  outSpy.mockRestore();
+});
+
 test('--otp without --registration-id is a ValidationError (exit 2)', async () => {
   const mod = await import('../login.js');
   await expect(mod.runAgentClaimLogin({ email: 'a@b.com', otp: '123456' })).rejects.toMatchObject({ exitCode: 2 });

@@ -1,4 +1,4 @@
-import { readCredentials, saveCredentials } from '../auth/store.js';
+import { readCredentials, saveCredentials, type Credentials } from '../auth/store.js';
 import { isAgentCredential } from '../storage/secrets.js';
 import { cliCommandPrefix } from '../output/cli-self.js';
 import {
@@ -140,7 +140,7 @@ async function validAccessToken(
     await reportMalformedRefresh(err);
     throw new AuthError('Session expired. Run: hookmyapp login');
   }
-  await persistRefreshed(refreshed);
+  await persistRefreshed(refreshed, creds);
   return refreshed.accessToken;
 }
 
@@ -173,16 +173,19 @@ export async function forceTokenRefresh(): Promise<void> {
     await reportMalformedRefresh(err);
     throw new AuthError('Session expired. Run: hookmyapp login');
   }
-  await persistRefreshed(refreshed);
+  await persistRefreshed(refreshed, creds);
 }
 
 // AIT-652: the refresh succeeded; a failure to persist it is a filesystem
 // fault, never "Session expired". A typed AppError (ConfigWriteForbiddenError
 // on a read-only config dir) keeps its own code; anything else (ENOSPC, EIO,
 // chmod) becomes sev2 CREDENTIAL_WRITE_FAILED so it reaches Sentry.
-async function persistRefreshed(refreshed: Awaited<ReturnType<typeof refreshToken>>): Promise<void> {
+async function persistRefreshed(
+  refreshed: Awaited<ReturnType<typeof refreshToken>>,
+  { allOrganizations }: Pick<Credentials, 'allOrganizations'>,
+): Promise<void> {
   try {
-    await saveCredentials(refreshed);
+    await saveCredentials({ ...refreshed, ...(allOrganizations && { allOrganizations }) });
   } catch (err) {
     if (err instanceof AppError) throw err;
     const cause = err instanceof Error ? err.message : String(err);
@@ -256,6 +259,7 @@ export async function rescopeWorkspaceToken(workspaceId: string): Promise<void> 
     accessToken: data.accessToken,
     refreshToken: data.refreshToken,
     expiresAt: decodeJwtExp(data.accessToken),
+    ...(creds.allOrganizations && { allOrganizations: true }),
   });
 }
 

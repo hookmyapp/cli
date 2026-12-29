@@ -2,6 +2,7 @@ import { getEffectiveApiUrl } from '../config/env-profiles.js';
 import { NetworkError } from '../output/error.js';
 import { timedFetch, readBody } from './timed-fetch.js';
 import { mapApiError, isNetworkFailure } from './client.js';
+import { isValidPublicId } from '../lib/publicId.js';
 
 // Re-declared wire DTOs (the backend is never imported). Keep field names in
 // lockstep with the auth.md endpoints; integration drift is caught by tests.
@@ -17,7 +18,7 @@ export interface AgentCredentialResponse {
   credentialPublicId: string;
   expiresAt?: string;
   orgId?: string;
-  /** The org this credential is locked to. It cannot be re-scoped later. */
+  /** The org CLI commands act in. It cannot be changed later; MCP reaches the others too. */
   organizationPublicId?: string;
   /** Every org the user belongs to, so a multi-org user can re-claim elsewhere. */
   organizations?: Array<{ publicId: string; name: string }>;
@@ -64,7 +65,16 @@ export async function initiateClaim(input: { email: string; scopes: string[] }):
 export async function completeClaim(input: {
   registrationId: string;
   otp: string;
-  organizationPublicId?: string;
+  /** An org_ id or an organization name. */
+  organization?: string;
 }): Promise<AgentCredentialResponse> {
-  return (await postJson('/agent/auth/claim/complete', input)) as AgentCredentialResponse;
+  const { organization, ...claim } = input;
+  return (await postJson('/agent/auth/claim/complete', {
+    ...claim,
+    ...(organization && isValidPublicId(organization, 'org')
+      ? { organizationPublicId: organization }
+      : { organizationName: organization }),
+    // AIT-831: this is a person signing in, so MCP reaches every organization of theirs.
+    allOrganizations: true,
+  })) as AgentCredentialResponse;
 }

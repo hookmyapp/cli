@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { Command } from 'commander';
 import { saveCredentials, peekIdentity } from './store.js';
 import { revokeCredentialsForReplacedSession } from './mcp-credential.js';
@@ -8,6 +9,7 @@ import { c, icon } from '../output/color.js';
 import { displayEmail } from '../output/mask.js';
 import { cliCommandPrefix } from '../output/cli-self.js';
 import { isValidPublicId } from '../lib/publicId.js';
+import { getPendingLoginFile, safeWriteFileSync } from '../storage/path.js';
 import {
   getEffectiveApiUrl,
   getBootstrapApiUrl,
@@ -44,12 +46,16 @@ interface Workspace {
   name: string;
   role?: string;
   slug?: string;
+  organizationPublicId?: string;
+  organizationName?: string;
 }
 
 
 export interface WizardOpts {
   /** Skip sandbox session picker; use this phone (creates it if missing). */
   phone?: string;
+  /** AIT-831: offer only this organization's workspaces (org_ id or name). */
+  organization?: string;
   /** Non-interactive action selector (integration-test hook). */
   next?: 'sandbox' | 'channels' | 'exit';
   /** Emit a final JSON completion payload instead of human-friendly logs. */
@@ -109,6 +115,7 @@ async function pollForTokens(opts: {
         accessToken: data.access_token,
         refreshToken: data.refresh_token,
         expiresAt: Math.floor(Date.now() / 1000) + 900,
+        allOrganizations: true,
       });
       // alias machineId → workosSub once per (machine, user) and
       // emit cli_logged_in. Fail-open: a posthog hiccup must never block the
@@ -166,6 +173,28 @@ async function pollForTokens(opts: {
   throw new AuthError(`Login timed out. Try again: ${cliCommandPrefix()} login`);
 }
 
+/** The workspaces of one organization, named by org_ id or name. */
+function inOrganization(workspaces: Workspace[], wanted: string): Workspace[] {
+  const name = wanted.trim().toLowerCase();
+  const found = workspaces.filter(
+    (w) => w.organizationPublicId === wanted || w.organizationName?.trim().toLowerCase() === name,
+  );
+  const ids = [...new Set(found.map((w) => w.organizationPublicId))];
+  if (ids.length === 0) {
+    const yours = [...new Set(workspaces.map((w) => w.organizationName).filter(Boolean))];
+    throw new ValidationError(
+      `Signed in, but you have no workspace in an organization "${wanted}". Yours: ${yours.join(', ')}. ` +
+        `Pick one with: ${cliCommandPrefix()} workspace use <name>`,
+    );
+  }
+  if (ids.length > 1) {
+    throw new ValidationError(
+      `Signed in, but several of your organizations are named "${wanted}". Pass --org with an id: ${ids.join(', ')}`,
+    );
+  }
+  return found;
+}
+
 /**
  * Post-login wizard. Directly dispatched (never via subprocess) after
  * pollForTokens succeeds.
@@ -184,7 +213,8 @@ export async function runWizard(opts: WizardOpts = {}): Promise<void> {
   const { select } = await import('@inquirer/prompts');
 
   // Step 1 — workspace resolution.
-  const workspaces = (await apiClient('/workspaces')) as Workspace[];
+  let workspaces = (await apiClient('/workspaces')) as Workspace[];
+  if (opts.organization) workspaces = inOrganization(workspaces, opts.organization);
 
   if (workspaces.length === 0) {
     console.log(
@@ -503,6 +533,7 @@ export async function runBootstrapCodeExchange(
     accessToken: data.accessToken,
     refreshToken: data.refreshToken,
     expiresAt: data.expiresAt,
+    allOrganizations: true,
   });
 
   // Pin the session to the backend the code was exchanged against. The
@@ -569,11 +600,11 @@ export async function runAgentClaimLogin(opts: {
   registrationId?: string;
   scopes?: string[];
   /**
-   * AIT-525: bind the credential to this org. Without it the server picks the
-   * account's oldest org, which for a multi-org user is rarely the one they
-   * came to work in — and the credential can never be re-scoped afterwards.
+   * AIT-525: the org CLI commands act in, by org_ id or name. Without it the
+   * server picks the account's oldest org, which for a multi-org user is rarely
+   * the one they came to work in — and it can never be changed afterwards.
    */
-  organizationPublicId?: string;
+  organization?: string;
   json?: boolean;
 }): Promise<void> {
   const { fetchSupportedScopes, initiateClaim, completeClaim } = await import(
@@ -601,7 +632,9 @@ export async function runAgentClaimLogin(opts: {
       await completeClaim({
         registrationId: opts.registrationId,
         otp,
-        organizationPublicId: opts.organizationPublicId,
+        organization:
+          opts.organization ??
+          pendingLogins().find((p) => p.registrationId === opts.registrationId)?.organization,
       }),
       opts.email,
       opts.json,
@@ -629,12 +662,25 @@ export async function runAgentClaimLogin(opts: {
   // Non-interactive: cannot prompt. Emit the handle and stop; caller completes
   // with --registration-id + --otp.
   if (!interactive) {
+    // AIT-831: step 2 often comes back without --org, and used to land in the
+    // account's oldest org. Say it in `next` and remember it here as well.
+    // Written without one too: the server hands a restarted login the same id
+    // while its code is live, and the last step 1 is the one that counts.
+    const { organization } = opts;
+    safeWriteFileSync(
+      getPendingLoginFile(),
+      // The newest few are plenty: a code lives 10 minutes.
+      JSON.stringify([
+        { registrationId: claim.registrationId, organization },
+        ...pendingLogins().filter((p) => p.registrationId !== claim.registrationId),
+      ].slice(0, 20)),
+    );
     process.stdout.write(
       JSON.stringify({
         ok: true,
         registrationId: claim.registrationId,
         expiresAt: claim.expiresAt,
-        next: 'login --email <e> --registration-id <id> --otp <code>',
+        next: `login --email <e> --registration-id <id> --otp <code>${organization ? ` --org '${organization.replaceAll("'", `'\\''`)}'` : ''}`,
       }) + '\n',
     );
     return;
@@ -648,11 +694,25 @@ export async function runAgentClaimLogin(opts: {
     await completeClaim({
       registrationId: claim.registrationId,
       otp,
-      organizationPublicId: opts.organizationPublicId,
+      organization: opts.organization,
     }),
     opts.email,
     opts.json,
   );
+}
+
+/**
+ * The organization each recent step 1 was asked for, newest first, one entry per
+ * registration so logins for two accounts never take each other's.
+ */
+function pendingLogins(): { registrationId?: string; organization?: string }[] {
+  try {
+    const pending = JSON.parse(readFileSync(getPendingLoginFile(), 'utf-8'));
+    return Array.isArray(pending) ? pending.filter((p) => p && typeof p === 'object') : [];
+  } catch {
+    // No pending login, or an unreadable file: the server's default applies.
+    return [];
+  }
 }
 
 async function promptOtp(): Promise<string> {
@@ -707,9 +767,9 @@ async function persistAgentCredential(
   const bound = cred.organizations?.find(
     (o) => o.publicId === cred.organizationPublicId,
   );
-  // AIT-525: name the org. This credential is locked to it for good, and a
-  // multi-org user who isn't told which one they got only finds out through a
-  // permission error three commands later.
+  // AIT-525: name the org. CLI commands stay in it for good, and a multi-org
+  // user who isn't told which one they got only finds out through a permission
+  // error three commands later.
   const orgLabel = bound
     ? `, organization "${bound.name}"`
     : cred.organizationPublicId
@@ -723,12 +783,12 @@ async function persistAgentCredential(
   );
   if (others.length > 0) {
     console.log(
-      `\n${c.dim('This credential only works in that organization. Others on your account:')}`,
+      `\n${c.dim('Commands work in that organization. Your agents reach all of yours through MCP. Others on your account:')}`,
     );
     for (const o of others) console.log(`  ${o.name} ${c.dim(o.publicId)}`);
     console.log(
       c.dim(
-        `\nTo use one of them: ${cliCommandPrefix()} login --email ${email} --org <org_id>`,
+        `\nTo run commands in one of them: ${cliCommandPrefix()} login --email ${email} --org <org_id>`,
       ),
     );
   }
@@ -812,8 +872,8 @@ export function loginCommand(program: Command): void {
       'Request specific scopes instead of the full set (repeatable)',
     )
     .option(
-      '--org <org_id>',
-      'Bind the credential to this organization (org_ id from `workspace list`)',
+      '--org <organization>',
+      'The organization commands run in (name, or org_ id from `workspace list`)',
     )
     .action(
       async (opts: {
@@ -861,14 +921,20 @@ export function loginCommand(program: Command): void {
         // up front instead of silently falling through to the browser flow.
         if (
           !opts.email &&
-          (opts.otp || opts.registrationId || (opts.scope?.length ?? 0) > 0 || opts.org)
+          (opts.otp || opts.registrationId || (opts.scope?.length ?? 0) > 0)
         ) {
           throw new ValidationError(
-            '--otp, --registration-id, --scope, and --org require --email.',
+            '--otp, --registration-id, and --scope require --email.',
+          );
+        }
+        if (opts.org && opts.code) {
+          throw new ValidationError(
+            '--org cannot be combined with --code: the code already belongs to a workspace.',
           );
         }
         // Shape-check locally: a typo'd org id should not cost an OTP round-trip.
-        if (opts.org && !isValidPublicId(opts.org, 'org')) {
+        // Anything without the org_ prefix is a name, which only the server can check.
+        if (opts.org?.startsWith('org_') && !isValidPublicId(opts.org, 'org')) {
           throw new ValidationError(
             `--org "${opts.org}" is not an org publicId (org_ followed by 8 characters). Run: ${cliCommandPrefix()} workspace list --json`,
           );
@@ -887,7 +953,7 @@ export function loginCommand(program: Command): void {
             otp: opts.otp,
             registrationId: opts.registrationId,
             scopes: opts.scope,
-            organizationPublicId: opts.org,
+            organization: opts.org,
             json,
           });
           return;
@@ -914,7 +980,7 @@ export function loginCommand(program: Command): void {
         // run the wizard directly against whatever credentials the seed
         // helper stashed in $HOME/.hookmyapp/credentials.json.
         if (opts.wizard) {
-          await runWizard({ phone: opts.phone, next: nextAction, json });
+          await runWizard({ phone: opts.phone, organization: opts.org, next: nextAction, json });
           return;
         }
 
@@ -995,7 +1061,7 @@ export function loginCommand(program: Command): void {
         });
 
         // Auto-chain into the wizard.
-        await runWizard({ phone: opts.phone, next: nextAction, json });
+        await runWizard({ phone: opts.phone, organization: opts.org, next: nextAction, json });
       },
     );
 
@@ -1007,14 +1073,16 @@ EXAMPLES:
   $ hookmyapp login --email you@example.com                # browser-free (prompts for a code)
   $ hookmyapp login --email you@example.com --json         # step 1: prints registrationId
   $ hookmyapp login --email you@example.com --registration-id <id> --otp 123456 --json  # step 2
-  $ hookmyapp login --email you@example.com --org org_1a2b3c4d  # pick the organization
+  $ hookmyapp login --email you@example.com --org "Acme Corp"     # pick the organization
   $ hookmyapp login --code hma_boot_xxx                    # zero-browser AI paste
+  $ hookmyapp login --org "Acme Corp"                      # browser, in this organization
   $ hookmyapp login --workspace acme-corp                  # preselect workspace
   $ hookmyapp login --next sandbox --phone +15551234567    # scripts / CI
 
-An --email login is locked to one organization for the life of the credential
-(workspace use cannot move it). Pass --org to pick; org ids come from
-hookmyapp workspace list --json. The browser login below can switch freely.
+After an --email login, commands run in one organization for the life of the
+login (workspace use cannot move it). Pass --org to pick, by name or org_ id.
+The browser login below can switch freely. Either way, agents connected through
+MCP reach every organization you belong to.
 
 This runs the post-login wizard:
   1. Browser sign-in (or --code <bootstrap-code> to skip the browser)

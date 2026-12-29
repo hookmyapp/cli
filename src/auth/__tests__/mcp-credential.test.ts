@@ -67,6 +67,17 @@ describe('the token handed to MCP clients', () => {
     expect(vi.mocked(apiClient).mock.calls.at(-1)?.[1]).toMatchObject({ method: 'POST' });
   });
 
+  test.each([
+    [workosSession, undefined],
+    [{ ...workosSession, allOrganizations: true as const }, true],
+  ])('only a login made since AIT-831 mints a key for every organization', async (session, reach) => {
+    vi.mocked(readCredentials).mockResolvedValue(session);
+    vi.mocked(apiClient).mockResolvedValueOnce([]).mockResolvedValueOnce(mintResponse);
+    await getMcpAccessToken();
+    const { body } = vi.mocked(apiClient).mock.calls.at(-1)?.[1] as { body: string };
+    expect(JSON.parse(body).allOrganizations).toBe(reach);
+  });
+
   test('stores the minted key in its own file, not on the session record', async () => {
     // A mint must never rewrite credentials.json, or a logout landing mid-mint
     // gets undone by this write.

@@ -46,6 +46,21 @@ test('completeClaim POSTs registrationId + otp and returns the ac_ credential', 
   expect(out.credentialPublicId).toBe('ac_pub1');
 });
 
+test('completeClaim signs a person in to all organizations and sends the chosen one as id or name', async () => {
+  const fetchMock = vi.fn().mockImplementation(async () => okJson({ accessToken: 'hmok_live_x' }));
+  vi.stubGlobal('fetch', fetchMock);
+  const { completeClaim } = await import('../agent-auth.js');
+  const claim = { registrationId: 'r', otp: '123456' };
+  await completeClaim(claim);
+  await completeClaim({ ...claim, organization: 'org_1a2b3c4d' });
+  await completeClaim({ ...claim, organization: 'Luba' });
+  expect(fetchMock.mock.calls.map((c) => JSON.parse(c[1].body))).toEqual([
+    { ...claim, allOrganizations: true },
+    { ...claim, allOrganizations: true, organizationPublicId: 'org_1a2b3c4d' },
+    { ...claim, allOrganizations: true, organizationName: 'Luba' },
+  ]);
+});
+
 test('completeClaim maps a 429 to a typed rate-limit error (exitCode 6)', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okJson({ code: 'RATE_LIMITED', message: 'slow down' }, 429)));
   const { completeClaim } = await import('../agent-auth.js');

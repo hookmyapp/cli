@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { readCredentials } from './store.js';
+import { readCredentials, type Credentials } from './store.js';
 import { isAgentCredential } from '../storage/secrets.js';
 import { getMcpCredentialFile, safeWriteFileSync } from '../storage/path.js';
 import { AuthError, UnexpectedError } from '../output/error.js';
@@ -178,7 +178,7 @@ export async function revokeCredentialsForReplacedSession(): Promise<void> {
   await revokePreviousMcpCredential();
 }
 
-async function mint(): Promise<StoredMcpCredential> {
+async function mint(session: Credentials): Promise<StoredMcpCredential> {
   const { apiClient } = await import('../api/client.js');
   const name = credentialName();
   await revokeKeysForThisMachine(name);
@@ -190,7 +190,8 @@ async function mint(): Promise<StoredMcpCredential> {
   // than the shape the server sends.
   const created = (await apiClient('/agent/credentials', {
     method: 'POST',
-    body: JSON.stringify({ name }),
+    // AIT-831: only for a login made since; an older session keeps its one-organization key.
+    body: JSON.stringify({ name, ...(session.allOrganizations && { allOrganizations: true }) }),
   })) as { token?: unknown; publicId?: unknown };
   // Types, not truthiness: `{token: {}}` would satisfy a truthy check and then
   // be stringified into a Bearer header, alongside a publicId logout could
@@ -247,7 +248,7 @@ export async function getMcpAccessToken(): Promise<string> {
   if (stored) return stored.accessToken;
 
   const before = sessionIdentity(creds);
-  const minted = await mint();
+  const minted = await mint(creds);
   // Re-check the SESSION, not merely that one exists. A logout during the mint
   // swept this machine's keys before ours was created, so it is live on a
   // machine meant to be logged out. A replacement login is worse: the new

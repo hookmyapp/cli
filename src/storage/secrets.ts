@@ -41,6 +41,10 @@ export interface Secrets {
    * server's WORKSPACE_ORG_MISMATCH is the fallback for those.
    */
   orgPublicId?: string;
+  /** WorkOS sessions only: signed in since AIT-831, so the key minted for MCP
+   * reaches every organization. A session from before stays in one until the
+   * next login. */
+  allOrganizations?: true;
   /** Where the credential came from. Undefined = read from credentials.json.
    * 'env' = synthesized from HOOKMYAPP_API_KEY and never persisted (AIT-438). */
   source?: 'env';
